@@ -4,6 +4,7 @@
 // Secrets：OIL_LIFF_ID（LIFF ID，前半段就是 LINE Login 頻道 ID）、OIL_ADMIN_PASSWORD（管理者密碼）、
 //          OIL_STAFF_PASSWORD（員工密碼）、OIL_QUEUE_LIMIT（排隊上限，選填，預設 30）、
 //          OIL_HOLIDAYS（公休日，選填，例 2026-11-28,2027-01-01，算取貨期限時跳過）、
+//          OIL_PAUSED（暫停排隊的品項，選填，例 耐炸油；門市正常供應時填，又缺貨時清空就恢復排隊）、
 //          LINE_CHANNEL_ACCESS_TOKEN（叫貨官方帳號，line-webhook 已設好，同專案共用）
 // 部署時關閉 JWT 驗證（LIFF 頁面不會帶 Supabase 金鑰，身分改用 LINE idToken／後台密碼驗證）
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -18,6 +19,8 @@ const STAFF_ACTIONS = ["admin_login", "admin_list", "admin_lookup", "admin_redee
 const LINE_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
 
 const PRODUCTS = ["沙拉油", "耐炸油"];
+// 暫停排隊的品項（門市正常供應、直接來買）：登記頁不能選，已在排的人照舊保留；Secrets 可調，不用重新部署
+const PAUSED = (Deno.env.get("OIL_PAUSED") ?? "").split(/[,，\s]+/).filter((p) => PRODUCTS.includes(p));
 const PICKUP_DAYS = 2;   // 通知後幾個營業日內取貨（週日、公休日不算）
 const COOLDOWN_DAYS = 10; // 取貨後幾天內不能再登記
 const NOSHOW_LIMIT = 2;   // 累計逾期未取幾次就暫停登記
@@ -137,8 +140,9 @@ async function me(userId: string): Promise<Record<string, unknown>> {
   const { data: rows } = await db.from("oil_queue").select("*").eq("user_id", userId)
     .order("id", { ascending: false }).limit(1);
   const row = rows?.[0];
-  if (!row) return { row: null, full: await queueFull(), queue: await queueInfo() };
+  if (!row) return { row: null, full: await queueFull(), queue: await queueInfo(), paused: PAUSED };
   const out: Record<string, unknown> = {
+    paused: PAUSED,
     row: {
       id: row.id, name: row.name, phone: row.phone, product: row.product, status: row.status,
       created_at: row.created_at,
@@ -147,7 +151,8 @@ async function me(userId: string): Promise<Record<string, unknown>> {
   const r = out.row as Record<string, unknown>;
   if (row.status === "排隊中") {
     r.position = await position(row);
-    r.wait_text = waitText(r.position as number, (await weeklyRates())[row.product]);
+    // 暫停排隊的品項不會再固定放量，預估週數沒意義
+    if (!PAUSED.includes(row.product)) r.wait_text = waitText(r.position as number, (await weeklyRates())[row.product]);
   }
   if (row.status === "已通知") {
     r.code = row.code;
@@ -238,6 +243,7 @@ async function register(userId: string, lineName: string, b: Record<string, any>
   if (!name) throw new UserError("請填寫姓名或店名");
   if (phone.length < 8 || phone.length > 10) throw new UserError("請填寫正確的電話號碼");
   if (!PRODUCTS.includes(product)) throw new UserError("請選擇沙拉油或耐炸油");
+  if (PAUSED.includes(product)) throw new UserError(`${product}目前門市正常供應，請直接到門市購買，不用登記排隊`);
 
   const { data: last } = await db.from("oil_queue").select("status,redeemed_at").eq("user_id", userId)
     .order("id", { ascending: false }).limit(1);
@@ -301,7 +307,7 @@ async function adminList() {
     else if (x.status === "已逾期") best.expired++;
     else if (x.status === "已取消") best.cancelled++;
   }
-  return { active: active ?? [], done: done ?? [], released28, releasedWeeks, limit: QUEUE_LIMIT, releases: batches };
+  return { active: active ?? [], done: done ?? [], released28, releasedWeeks, limit: QUEUE_LIMIT, releases: batches, paused: PAUSED };
 }
 
 async function adminRelease(b: Record<string, any>) {

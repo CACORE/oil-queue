@@ -457,7 +457,7 @@ function actionsHtml(r) {
 }
 
 function renderList() {
-  const { active, done, released28 = {}, releasedWeeks, limit = 30 } = listData;
+  const { active, done, released28 = {}, releasedWeeks, limit = 30, paused = [] } = listData;
   const of = (p, s) => active.filter((r) => r.product === p && r.status === s);
 
   $("list-stats").innerHTML = ["沙拉油", "耐炸油"].map((p) => {
@@ -466,13 +466,16 @@ function renderList() {
     const failed = notified.filter((r) => r.push_ok === false).length;
     return `<div class="pbox${p === listProduct ? " on" : ""}" onclick="pickProduct('${p}')">
       <div class="pname">🛢️ ${p}</div>
+      ${paused.includes(p) ? `<span class="warn">⏸ 暫停排隊（門市直接賣），登記頁不能選</span><br>` : ""}
       排隊中 <b>${of(p, "排隊中").length}</b> 人<br>
       待取貨 <b>${notified.length}</b> 人${deadlines ? `（期限 ${deadlines}）` : ""}
       ${failed ? `<br><span class="warn">其中 ${failed} 位 LINE 沒送出，請打電話</span>` : ""}<br>
       <span style="color:var(--muted);font-size:.88rem">近 4 週新到貨放出 ${released28[p] || 0} 桶</span>
     </div>`;
   }).join("");
-  $("list-wait").innerHTML = waitHtml(active.filter((r) => r.status === "排隊中").length, released28, limit, releasedWeeks);
+  // 暫停排隊的品項不再放量，不算進等待時間
+  $("list-wait").innerHTML = waitHtml(active.filter((r) => r.status === "排隊中" && !paused.includes(r.product)).length,
+    Object.fromEntries(Object.entries(released28).filter(([p]) => !paused.includes(p))), limit, releasedWeeks);
 
   const p = listProduct;
   const notified = of(p, "已通知");

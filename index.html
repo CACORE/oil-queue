@@ -20,6 +20,8 @@ input[type=text], input[type=tel] { width:100%; padding:12px; font-size:1rem; bo
 .choices label { margin:0; }
 .choices input { display:none; }
 .choices span { display:block; text-align:center; padding:14px 0; border:2px solid #c8dcd0; border-radius:10px; font-size:1.05rem; color:#1d2b24; background:#fff; }
+.choices input:disabled + span { background:#f1f1ef; color:#9aa59f; border-style:dashed; font-size:.95rem; }
+.choices span small { display:block; font-size:.75rem; font-weight:400; margin-top:2px; }
 .choices input:checked + span { border-color:var(--green); background:#eaf4ee; color:var(--green); font-weight:700; }
 button { width:100%; padding:14px; font-size:1.05rem; border:0; border-radius:10px; background:var(--green); color:#ffe2a8; font-weight:700; margin-top:18px; }
 button:disabled { opacity:.5; }
@@ -48,6 +50,7 @@ ul.rules { margin:0; padding-left:20px; color:var(--muted); font-size:.88rem; li
     <div id="prev-msg" class="card muted hidden"></div>
     <div class="card">
       <h2>填寫登記資料</h2>
+      <div id="paused-info" class="hidden" style="background:#fff7e6;color:#7a5200;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:.92rem;line-height:1.6"></div>
       <div id="queue-info" class="muted hidden" style="background:#f5fbf7;border-radius:8px;padding:10px 12px;margin-bottom:4px"></div>
       <label>要登記的油品（只能選一種）</label>
       <div class="choices">
@@ -92,6 +95,8 @@ ul.rules { margin:0; padding-left:20px; color:var(--muted); font-size:.88rem; li
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 let idToken = "";
+// 暫停排隊（門市正常供應）的品項顯示的文字；後台 Secrets OIL_PAUSED 控制哪些品項暫停
+const PAUSED_TEXT = "目前門市正常供應，可直接到門市購買（每人限購 1～2 桶），不用登記排隊";
 const CACHE_KEY = "oil_me";   // 這支手機上次查到的狀態：再打開時先秀出來，最新資料回來再換掉
 
 function cacheGet() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "null"); } catch (e) { return null; } }
@@ -162,17 +167,24 @@ function render(data, stale) {
     $("submit-btn").disabled = !!((r && r.suspend_text) || data.full);
     if (r) { $("name").value = r.name || ""; $("phone").value = r.phone || ""; }
     if (data.queue) {
-      $("queue-info").innerHTML = "📊 目前排隊狀況<br>" + Object.entries(data.queue).map(([p, q]) =>
+      $("queue-info").innerHTML = "📊 目前排隊狀況<br>" + Object.entries(data.queue).filter(([p]) => !(data.paused || []).includes(p)).map(([p, q]) =>
         `${esc(p)}：${q.count} 人排隊，現在登記${esc(q.wait_text)}`).join("<br>") +
         `<br><small>依近期到貨量估算，僅供參考</small>`;
       $("queue-info").classList.remove("hidden");
     }
+    renderPaused(data.paused || []);
     show("form-view");
     return;
   }
   let html = "";
+  if (r.status === "排隊中" && (data.paused || []).includes(r.product)) {
+    html = `<div class="card" style="background:#fff7e6;color:#7a5200;border-color:#f0d9a8;line-height:1.6">
+        📢 <b>${esc(r.product)}${PAUSED_TEXT}</b><br>
+        到門市買好後，請按最下方「取消登記」結束排隊；如要改登記其他油品，也請先取消這筆。
+      </div>`;
+  }
   if (r.status === "排隊中") {
-    html = `<div class="card center">
+    html += `<div class="card center">
         <span class="tag">${esc(r.product)}</span>
         <p class="muted" style="margin:14px 0 0">您目前排在</p>
         <div class="big">第 ${r.position} 位</div>
@@ -212,6 +224,21 @@ function render(data, stale) {
   $("status-view").innerHTML = html;
   show("status-view");
   if (r.status === "已通知") drawQR(r.code);
+}
+
+function renderPaused(paused) {
+  // 暫停排隊的品項：選項變灰不能選，上方說明直接到門市買；全部暫停就不能送出
+  document.querySelectorAll("input[name=product]").forEach((el) => {
+    const off = paused.includes(el.value);
+    el.disabled = off;
+    if (off) el.checked = false;
+    el.nextElementSibling.innerHTML = esc(el.value) + (off ? "<small>門市直接購買</small>" : "");
+  });
+  const open = [...document.querySelectorAll("input[name=product]")].filter((el) => !el.disabled);
+  if (open.length === 1) open[0].checked = true;
+  if (!open.length) $("submit-btn").disabled = true;
+  $("paused-info").innerHTML = paused.map((p) => `📢 <b>${esc(p)}</b>${PAUSED_TEXT}`).join("<br>");
+  $("paused-info").classList.toggle("hidden", !paused.length);
 }
 
 async function submitForm() {
